@@ -6,6 +6,7 @@
 #include <nb/http.h>
 #include <nb/str.h>
 #include <nb/time.h>
+#include <nb/toml.h>
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -13,13 +14,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DEFAULT_API_BASE "https://api.deepseek.com"
+#define DEFAULT_API_BASE "https://api.deepseek.com/v1"
 #define MAX_RESPONSE_BYTES (8u * 1024u * 1024u)
 #define DEFAULT_TIMEOUT_MS 60000
 #define CONNECT_TIMEOUT_MS 15000
 #define POLL_INTERVAL_MS 50
 
-/* Config strings are borrowed from this invocation's effective host snapshot.
+struct plugin_settings {
+	const char *api_base;
+	const char *api_key;
+	const char *api_key_env;
+};
+
+/* Config strings are borrowed from this invocation's effective plugin settings.
  * nbase supplies HTTP and monotonic time; cJSON parses arguments. */
 static void set_error(char **error, const char *message)
 {
@@ -86,34 +93,48 @@ static int json_bool(cJSON *root, const char *name, int fallback)
 	return fallback;
 }
 
-/*
- * The tool is only meaningful when the active text model uses Morph's DeepSeek
- * adapter.  If adapter is omitted, Morph infers it from the provider: provider
- * "deepseek" means the DeepSeek adapter.  Any other explicit adapter is refused
- * before an HTTP request is made.
- */
-static int deepseek_adapter_supported(const struct ext_context *context,
-				      char **error)
+static int read_plugin_settings(const struct ext_context *context,
+				struct plugin_settings *settings, char **error)
 {
-	const char *adapter = context->host->get_config_string(
-		context->host_data, "model.text.adapter");
-	const char *provider = context->host->get_config_string(
-		context->host_data, "model.text.provider");
-	if (adapter && !*adapter)
-		adapter = NULL;
-	if (provider && !*provider)
-		provider = NULL;
-	int supported = adapter ? strcmp(adapter, "deepseek") == 0
-				: provider ? strcmp(provider, "deepseek") == 0
-					   : 0;
+	*settings = (struct plugin_settings){
+		.api_base = DEFAULT_API_BASE,
+		.api_key = "",
+		.api_key_env = "DEEPSEEK_API_KEY",
+	};
+	if (context->settings && nb_toml_type_of(context->settings) != NB_TOML_TABLE) {
+		set_error(error, "deepseek_web config must be a table");
+		return NB_ERR_INVAL;
+	}
 
-	if (supported)
-		return 1;
-	set_errorf(error, "deepseek_web requires the DeepSeek adapter: set "
-		   "[model.text].adapter = \"deepseek\" (current adapter=%s%s%s)",
-		   adapter ? adapter : "not configured", provider ? ", provider=" : "",
-		   provider ? provider : "");
-	return 0;
+	const struct {
+		const char *name;
+		const char **destination;
+	} fields[] = {
+		{"api_base", &settings->api_base},
+		{"api_key", &settings->api_key},
+		{"api_key_env", &settings->api_key_env},
+	};
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		const nb_toml_value *value = nb_toml_table_get_cstr(context->settings, fields[i].name);
+		if (!value)
+			continue;
+
+		nb_str text;
+		if (!nb_toml_get_string(value, &text) || memchr(text.ptr, '\0', text.len)) {
+			set_errorf(error, "deepseek_web config.%s must be a string without NUL",
+				fields[i].name);
+			return NB_ERR_INVAL;
+		}
+
+		*fields[i].destination = text.ptr;
+	}
+
+	if (!settings->api_base[0]) {
+		set_error(error, "deepseek_web config.api_base must not be empty");
+		return NB_ERR_INVAL;
+	}
+
+	return NB_OK;
 }
 
 static char *key_from_entry(const char *api_key, const char *api_key_env)
@@ -129,42 +150,31 @@ static char *key_from_entry(const char *api_key, const char *api_key_env)
 	return NULL;
 }
 
-static char *resolve_api_key(const struct ext_context *context, char **error)
+static char *resolve_api_key(const struct plugin_settings *settings, char **error)
 {
-	char *key = key_from_entry(
-		context->host->get_config_string(context->host_data, "model.text.api_key"),
-		context->host->get_config_string(context->host_data, "model.text.api_key_env"));
+	char *key = key_from_entry(settings->api_key, settings->api_key_env);
 
-	if (!key)
-		key = key_from_entry(
-			context->host->get_config_string(context->host_data, "model.vision.api_key"),
-			context->host->get_config_string(context->host_data, "model.vision.api_key_env"));
-	if (!key) {
-		const char *value = getenv("DEEPSEEK_API_KEY");
-
-		if (value && *value)
-			key = strdup(value);
-	}
 	if (!key)
 		set_error(error,
-			  "no DeepSeek API key found: set [model.text].api_key "
-			  "or [model.text].api_key_env, or export "
-			  "DEEPSEEK_API_KEY");
+			  "no DeepSeek API key found: configure api_key or api_key_env in "
+			  "[ext.plugins.deepseek_web.config] (default api_key_env: DEEPSEEK_API_KEY)");
 	return key;
 }
 
-static char *build_url(const char *endpoint)
+static char *build_url(const char *base, const char *endpoint)
 {
-	const char *base = getenv("DEEPSEEK_API_BASE");
 	size_t blen;
 	size_t elen;
 	char *url;
 
-	if (!base || !*base)
-		base = DEFAULT_API_BASE;
 	blen = strlen(base);
 	while (blen > 0 && base[blen - 1] == '/')
 		blen--;
+
+	if (blen >= 3 && memcmp(base + blen - 3, "/v1", 3) == 0 &&
+	    strncmp(endpoint, "/v1/", 4) == 0)
+		endpoint += 3;
+
 	elen = strlen(endpoint);
 	url = malloc(blen + elen + 1);
 	if (!url)
@@ -364,6 +374,7 @@ NB_EXPORT int ext_run_v2(const struct ext_context *context, const char *args_jso
 	       char **result_json)
 {
 	struct ext_run_resources resources = {0};
+	struct plugin_settings settings = {0};
 	const char *action;
 	const char *query;
 	const char *url;
@@ -382,12 +393,6 @@ NB_EXPORT int ext_run_v2(const struct ext_context *context, const char *args_jso
 					 sizeof(context->host->check_cancelled) ||
 	    !context->host->check_cancelled)
 		return NB_ERR_INVAL;
-
-	if (!EXT_HOST_HAS_CALLBACK(context->host, get_config_string)) {
-		*result_json = error_json("deepseek_web requires Morph ext SDK 1.1 "
-			"get_config_string support; upgrade the Morph host");
-		return *result_json ? NB_ERR_UNSUPPORTED : NB_ERR_NOMEM;
-	}
 
 	rc = context->host->check_cancelled(context->host_data);
 	if (rc != NB_OK)
@@ -420,13 +425,12 @@ NB_EXPORT int ext_run_v2(const struct ext_context *context, const char *args_jso
 				    "search requires a non-empty query");
 	}
 
-	if (!deepseek_adapter_supported(context,
-					&resources.key_error))
+	if (read_plugin_settings(context, &settings, &resources.key_error) != NB_OK)
 		return finish_error(&resources, result_json,
 				    resources.key_error);
 
 	resources.api_key =
-		resolve_api_key(context, &resources.key_error);
+		resolve_api_key(&settings, &resources.key_error);
 	if (!resources.api_key)
 		return finish_error(&resources, result_json,
 				    resources.key_error
@@ -465,7 +469,7 @@ NB_EXPORT int ext_run_v2(const struct ext_context *context, const char *args_jso
 	}
 	resources.body_text = cJSON_PrintUnformatted(resources.body);
 	resources.request_url =
-		build_url(is_fetch ? "/v1/tools/fetch" : "/v1/tools/search");
+		build_url(settings.api_base, is_fetch ? "/v1/tools/fetch" : "/v1/tools/search");
 	if (!resources.body_text || !resources.request_url) {
 		ext_run_resources_cleanup(&resources);
 		return NB_ERR_NOMEM;

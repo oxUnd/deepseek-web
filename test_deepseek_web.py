@@ -11,6 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HARNESS_ENV = (
+    "HARNESS_PLUGIN_CONFIG",
     "HARNESS_TEXT_ADAPTER",
     "HARNESS_TEXT_PROVIDER",
     "HARNESS_TEXT_API_KEY",
@@ -137,6 +138,11 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def settings_text(**values):
+    return "\n".join(f"{key} = {json.dumps(value, ensure_ascii=False)}"
+                     for key, value in values.items())
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--real", action="store_true", help="call the real API once")
@@ -147,8 +153,6 @@ def main():
     lib = load_extension(opts.lib)
 
     if opts.real:
-        os.environ["HARNESS_TEXT_ADAPTER"] = "deepseek"
-        os.environ.pop("DEEPSEEK_API_BASE", None)
         rc, text = run(
             lib,
             {
@@ -180,50 +184,37 @@ def main():
 
     cases = [
         (
-            "env fallback",
-            {
-                "DEEPSEEK_API_BASE": base,
-                "HARNESS_TEXT_ADAPTER": "deepseek",
-                "DEEPSEEK_API_KEY": "test-key",
-            },
+            "versioned plugin API base",
+            {"HARNESS_PLUGIN_CONFIG": settings_text(api_base=base + "/v1/"),
+             "DEEPSEEK_API_KEY": "test-key"},
             "test-key",
         ),
         (
-            "config api_key_env",
-            {
-                "DEEPSEEK_API_BASE": base,
-                "HARNESS_TEXT_ADAPTER": "deepseek",
-                "HARNESS_TEXT_API_KEY_ENV": "TEST_DEEPSEEK_KEY",
-                "TEST_DEEPSEEK_KEY": "env-key",
-            },
+            "default plugin key environment",
+            {"HARNESS_PLUGIN_CONFIG": settings_text(api_base=base),
+             "DEEPSEEK_API_KEY": "test-key"},
+            "test-key",
+        ),
+        (
+            "plugin api_key_env",
+            {"HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key_env="TEST_DEEPSEEK_KEY"),
+             "TEST_DEEPSEEK_KEY": "env-key", "DEEPSEEK_API_KEY": "ignored-default-key"},
             "env-key",
         ),
         (
-            "config inline api_key",
-            {
-                "DEEPSEEK_API_BASE": base,
-                "HARNESS_TEXT_ADAPTER": "deepseek",
-                "HARNESS_TEXT_API_KEY": "inline-key",
-            },
+            "plugin inline api_key takes precedence",
+            {"HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key="inline-key"),
+             "DEEPSEEK_API_KEY": "ignored-env-key"},
             "inline-key",
         ),
         (
-            "provider deepseek implies adapter",
-            {
-                "DEEPSEEK_API_BASE": base,
-                "HARNESS_TEXT_PROVIDER": "deepseek",
-                "HARNESS_TEXT_API_KEY": "inline-key",
-            },
-            "inline-key",
-        ),
-        (
-            "vision key fallback",
-            {
-                "DEEPSEEK_API_BASE": base,
-                "HARNESS_TEXT_ADAPTER": "deepseek",
-                "HARNESS_VISION_API_KEY": "vision-key",
-            },
-            "vision-key",
+            "host model configuration is unrelated",
+            {"HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key="plugin-key"),
+             "HARNESS_TEXT_ADAPTER": "openai-chat-compatible",
+             "HARNESS_TEXT_API_KEY": "ignored-host-key",
+             "HARNESS_VISION_API_KEY": "ignored-vision-key",
+             "DEEPSEEK_API_BASE": "http://127.0.0.1:1"},
+            "plugin-key",
         ),
     ]
     for name, env, expected in cases:
@@ -239,19 +230,19 @@ def main():
         check("Mock result" in text, f"{name}: missing result")
 
     for mode in ("old-host", "missing-callback"):
-        rc, text = call(lib, args, {"HARNESS_HOST_MODE": mode})
-        print(f"[{mode}] rc={rc} response={text[:160]}")
-        check(rc < 0 and "get_config_string support" in text,
-              f"{mode}: expected an explicit host compatibility error")
-        check(MockHandler.seen == {}, f"{mode}: must not make an HTTP request")
+        rc, text = call(lib, args, {
+            "HARNESS_HOST_MODE": mode,
+            "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key="plugin-key"),
+        })
+        check(rc == 0 and "Mock result" in text,
+              f"{mode}: plugin settings must work without get_config_string")
+        print(f"[{mode}] passed")
 
     rc, text = call(
         lib,
         {"action": "fetch", "url": "https://example.com/article"},
         {
-            "DEEPSEEK_API_BASE": base,
-            "HARNESS_TEXT_ADAPTER": "deepseek",
-            "HARNESS_TEXT_API_KEY": "inline-key",
+            "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key="inline-key"),
         },
     )
     print(f"[fetch] rc={rc} path={MockHandler.seen.get('path')}")
@@ -260,33 +251,32 @@ def main():
     check(json.loads(MockHandler.seen.get("body", "{}")).get("url") ==
           "https://example.com/article", "fetch: wrong body")
 
-    rc, text = call(
-        lib,
-        args,
-        {
-            "DEEPSEEK_API_BASE": base,
-            "HARNESS_TEXT_ADAPTER": "openai-chat-compatible",
-            "HARNESS_TEXT_API_KEY": "inline-key",
-        },
-    )
-    print(f"[unsupported adapter] rc={rc} response={text[:160]}")
-    check(rc == 0 and "deepseek_web requires the DeepSeek adapter" in text,
-          "unsupported adapter: expected a refusal")
-    check(MockHandler.seen == {},
-          "unsupported adapter: must not make an HTTP request")
+    rc, text = call(lib, args, {
+        "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base),
+        "HARNESS_TEXT_API_KEY": "host-key-must-not-be-used",
+        "HARNESS_VISION_API_KEY": "vision-key-must-not-be-used",
+    })
+    check(rc == 0 and "[ext.plugins.deepseek_web.config]" in text,
+          "missing plugin key: expected a plugin configuration error")
+    check(MockHandler.seen == {}, "host credentials must not be reused")
+    print("[host credentials are not fallback] passed")
 
-    rc, text = call(
-        lib,
-        args,
-        {
-            "DEEPSEEK_API_BASE": base,
-            "HARNESS_TEXT_ADAPTER": "deepseek",
-        },
-    )
-    print(f"[missing key] rc={rc} response={text[:160]}")
-    check(rc == 0 and "no DeepSeek API key found" in text,
-          "missing key: expected a key error")
-    check(MockHandler.seen == {}, "missing key: must not make an HTTP request")
+    for field, value in (("api_key", 42), ("api_key_env", []), ("api_base", False),
+                         ("api_key", "nul\0key"), ("api_base", "")):
+        configuration = dict(api_base=base, api_key="plugin-key")
+        configuration[field] = value
+        rc, text = call(lib, args, {"HARNESS_PLUGIN_CONFIG": settings_text(**configuration)})
+        check(rc == 0 and f"config.{field}" in json.loads(text).get("error", ""),
+              f"invalid {field}: expected a typed plugin settings error")
+        check(MockHandler.seen == {}, f"invalid {field}: must not send HTTP")
+    print("[invalid plugin settings] passed")
+
+    rc, text = call(lib, args, {
+        "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key_env=""),
+        "DEEPSEEK_API_KEY": "must-not-be-used",
+    })
+    check(rc == 0 and "no DeepSeek API key" in text and MockHandler.seen == {},
+          "empty api_key_env must disable the default key environment")
 
     rc, text = call(lib, {"action": "bogus", "query": "x"}, {})
     print(f"[invalid action] rc={rc} response={text[:160]}")
@@ -309,9 +299,7 @@ def main():
           "invalid json: expected a parse error")
 
     request_env = {
-        "DEEPSEEK_API_BASE": base,
-        "HARNESS_TEXT_ADAPTER": "deepseek",
-        "HARNESS_TEXT_API_KEY": "inline-key",
+        "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key="inline-key"),
     }
     for mode, expected in (
         ("http-error", "HTTP 429: {"),
@@ -326,7 +314,7 @@ def main():
               f"{mode}: expected {expected!r}")
     check(RedirectTarget.requests == 0, "cross-origin redirect: must not forward the request")
 
-    rc, text = call(lib, args, {**request_env, "DEEPSEEK_API_BASE": "file:///unused"})
+    rc, text = call(lib, args, {**request_env, "HARNESS_PLUGIN_CONFIG": settings_text(api_base="file:///unused", api_key="inline-key")})
     check(rc == 0 and "DeepSeek request failed" in json.loads(text).get("error", ""),
           "invalid HTTP URL: expected a transport error")
     check(MockHandler.seen == {}, "invalid HTTP URL: must not send HTTP")
@@ -342,7 +330,7 @@ def main():
 
     MockHandler.mode = "normal"
     for key in ("bad\r\nX-Injected: yes", "x" * 4096):
-        rc, text = call(lib, args, {**request_env, "HARNESS_TEXT_API_KEY": key})
+        rc, text = call(lib, args, {**request_env, "HARNESS_PLUGIN_CONFIG": settings_text(api_base=base, api_key=key)})
         check(rc == 0 and "API key" in json.loads(text).get("error", ""),
               "invalid API key: expected a validation error")
         check(MockHandler.seen == {}, "invalid API key: must not send HTTP")

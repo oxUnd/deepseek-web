@@ -36,6 +36,7 @@ enum tool_artifact_kind {
 	TOOL_ARTIFACT_FILE,
 	TOOL_ARTIFACT_IMAGE,
 	TOOL_ARTIFACT_VIDEO,
+	TOOL_ARTIFACT_AUDIO,
 };
 
 #endif

@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 #define EXT_CONTEXT_ABI_VERSION 1u
-#define EXT_SDK_VERSION "1.1.0"
+#define EXT_SDK_VERSION "1.2.0"
 
 /* Legacy opaque views; use host services instead of private host layouts. */
 struct config;
@@ -113,7 +113,8 @@ struct ext_host_api {
 
 /* The host owns this object and every view it contains until ext_run_v2 returns.
  * config is a legacy opaque snapshot; read values through get_config_string.
- * settings is the optional [config] table in the manifest. No field transfers
+ * settings is the effective plugin config: manifest [config] defaults merged
+ * with [ext.plugins.<manifest-name>.config] overrides at discovery. No field transfers
  * ownership. Join extension workers before returning; never retain host_data.
  * Private config/manifest/model layouts are not part of this SDK. */
 struct ext_context {

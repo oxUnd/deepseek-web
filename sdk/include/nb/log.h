@@ -2,6 +2,7 @@
 #define NB_LOG_H
 
 #include "nb/base.h"
+#include "nb/err.h"
 
 #include <stdarg.h>
 
@@ -56,9 +57,15 @@ typedef struct nb_log_file nb_log_file;
  * max_bytes == 0 disables rotation. Otherwise max_files rotated backups are
  * kept as path.1 .. path.max_files; max_files must be at least 1. The parent
  * directory must already exist. Returns NULL for invalid arguments or when
- * the file cannot be opened. */
+ * the file cannot be opened. Paths are UTF-8 on every platform. A record larger
+ * than max_bytes is kept intact in its own file. Rotation/write failures are
+ * retained for nb_log_file_status; a failed rotation does not append past the
+ * limit. */
 NB_EXPORT nb_log_file *nb_log_file_open(const char *path, size_t max_bytes, unsigned max_files);
 NB_EXPORT void nb_log_file_close(nb_log_file *file);
+/* Thread-safe first I/O failure since opening; NB_OK leaves optional err
+ * unchanged. A later successful write does not clear the recorded failure. */
+NB_EXPORT nb_status nb_log_file_status(nb_log_file *file, nb_err *err);
 /* nb_log_sink callback. Pass the returned handle as ctx. */
 NB_EXPORT void nb_log_file_sink(void *ctx, nb_log_level level, const char *record, size_t len);
 

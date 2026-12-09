@@ -8,18 +8,18 @@
         "nb/log.h"
       ],
       "repository": "https://codeberg.org/oxund/nothing",
-      "revision": "fe8cd34e7bf0b401f553eb908794dbb5f2c6c7a3",
+      "revision": "93e57eeb4855b262f5f5f1c702570c2d55972504",
       "version": "0.1.0"
     }
   },
   "files": {
-    "include/morph/ext.h": "305f78e1241853623ee4a86c92282e724e80e6a6bf154e9a19ee507de85cf58f",
-    "include/morph/ext_types.h": "da68808e177a02218411e150e6b0d9dc48eba9d8c11d9c327b0e2f11ec9edffb",
+    "include/morph/ext.h": "bab9a3696235e13b4e01e4f11ea9ec6995c8f614985d2e16abc7a2e3c08d3efb",
+    "include/morph/ext_types.h": "edee849c8ee2840b5d2e6bc2286362a6954036dbff786cba2b8af2f32c547f41",
     "include/nb/base.h": "305d05be98914a4dd6856d7dd1b25fea4d314f5e45325956cc27c7ffde7eac62",
     "include/nb/err.h": "f72054955be75c1cca89335c07048452d336e84e5f5b13e36c72eee18e5f0142",
-    "include/nb/log.h": "06e8f691a2736abbec6c45e44b95845395eda0ce5c171a9bd42d6be9a98a5294"
+    "include/nb/log.h": "fb7b1ea85073bf62c8a5c5a05dc82210911d4ff34a0f9e4f90be2e6bc0d94232"
   },
   "format_version": 1,
   "name": "morph-ext-sdk",
-  "sdk_version": "1.1.0"
+  "sdk_version": "1.2.0"
 }
